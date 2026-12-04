@@ -1,0 +1,7 @@
+app/target/
+harness/out/
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+.DS_Store

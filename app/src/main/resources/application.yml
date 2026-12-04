@@ -1,0 +1,35 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: inventory
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/inventory}
+    username: ${DATABASE_USER:inventory}
+    password: ${DATABASE_PASSWORD:inventory}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+  flyway:
+    enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 4   # sweeper and saga recovery must not queue behind each other
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+app:
+  replica-name: ${REPLICA_NAME:local}
+  reservation-ttl-seconds: ${RESERVATION_TTL_SECONDS:300}
+  saga-lease-seconds: ${SAGA_LEASE_SECONDS:15}
+  payment-base-url: ${PAYMENT_BASE_URL:http://localhost:9000}
+  payment-timeout-ms: ${PAYMENT_TIMEOUT_MS:2000}
+  allocation-search-budget: ${ALLOCATION_SEARCH_BUDGET:200000}
+  idempotency-wait-ms: ${IDEMPOTENCY_WAIT_MS:60000}
+  sweep-interval-ms: 1000
+  recovery-interval-ms: 500
