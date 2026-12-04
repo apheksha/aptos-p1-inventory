@@ -3,18 +3,47 @@ package com.aptos.inventory.web;
 import com.aptos.inventory.db.Db;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Read-only endpoints: reservations and stock. */
+/** Read-only endpoints: orders, reservations and stock. */
 public final class QueryService {
 
     private final Db db;
 
     public QueryService(Db db) {
         this.db = db;
+    }
+
+    public ApiResponse order(String rawId) {
+        try {
+            UUID id = Requests.uuid(rawId, "orderId");
+            return db.tx(c -> {
+                record Row(String status, long amount, String reservationId, int attempts) {
+                }
+                var row = Db.one(c, "SELECT status, amount_minor, reservation_id, attempts FROM orders WHERE id = ?",
+                        rs -> new Row(rs.getString("status"), rs.getLong("amount_minor"),
+                                rs.getString("reservation_id"), rs.getInt("attempts")), id);
+                if (row.isEmpty()) {
+                    return ApiResponse.error(404, "ORDER_NOT_FOUND", "No order " + id);
+                }
+                List<Map<String, Object>> history = Db.query(c, "SELECT status, replica, detail, "
+                                + "(extract(epoch FROM at) * 1000)::bigint AS at_ms FROM order_events WHERE order_id = ? ORDER BY id",
+                        rs -> Json.obj("status", rs.getString("status"), "replica", rs.getString("replica"),
+                                "detail", rs.getString("detail"), "at", Instant.ofEpochMilli(rs.getLong("at_ms")).toString()), id);
+                return ApiResponse.of(200, Json.obj("orderId", id.toString(), "status", row.get().status(),
+                        "amountMinor", row.get().amount(), "reservationId", row.get().reservationId(),
+                        "paymentAttempts", row.get().attempts(), "shipments", shipments(c, id), "history", history));
+            });
+        } catch (ApiResponse.Rejected e) {
+            return e.response();
+        }
     }
 
     public ApiResponse reservation(String rawId) {
@@ -60,6 +89,20 @@ public final class QueryService {
             }
             return ApiResponse.of(200, Json.obj("sku", sku, "nodes", nodes));
         });
+    }
+
+    private static List<Map<String, Object>> shipments(Connection c, UUID orderId) throws SQLException {
+        record Line(String nodeId, String sku, int qty) {
+        }
+        List<Line> lines = Db.query(c, "SELECT node_id, sku, qty FROM shipment_lines WHERE order_id = ? ORDER BY node_id, sku",
+                rs -> new Line(rs.getString("node_id"), rs.getString("sku"), rs.getInt("qty")), orderId);
+        Map<String, List<Map<String, Object>>> byNode = new LinkedHashMap<>();
+        for (Line l : lines) {
+            byNode.computeIfAbsent(l.nodeId(), n -> new ArrayList<>()).add(Json.obj("sku", l.sku(), "qty", l.qty()));
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        byNode.forEach((node, nodeLines) -> out.add(Json.obj("nodeId", node, "lines", nodeLines)));
+        return out;
     }
 
     private static JsonNode tree(String json) {

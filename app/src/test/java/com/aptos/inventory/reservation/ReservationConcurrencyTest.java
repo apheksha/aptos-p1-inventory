@@ -3,8 +3,10 @@ package com.aptos.inventory.reservation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.aptos.inventory.checkout.SagaHooks;
 import com.aptos.inventory.db.Db;
 import com.aptos.inventory.support.Concurrently;
+import com.aptos.inventory.support.FakePayments;
 import com.aptos.inventory.support.Replica;
 import com.aptos.inventory.support.TestDb;
 import com.aptos.inventory.web.ApiResponse;
@@ -24,8 +26,9 @@ class ReservationConcurrencyTest {
     @BeforeEach
     void setUp() {
         db = TestDb.fresh();
-        r1 = new Replica(db, "r1", 1);
-        r2 = new Replica(db, "r2", 1);
+        FakePayments payments = new FakePayments();
+        r1 = new Replica(db, payments, "r1", 1, SagaHooks.NONE);
+        r2 = new Replica(db, payments, "r2", 1, SagaHooks.NONE);
         TestDb.node(db, "W1", "WAREHOUSE", 10, 0);
         TestDb.node(db, "S7", "STORE", 5, 0);
         TestDb.node(db, "W2", "WAREHOUSE", 40, 0);
@@ -107,6 +110,18 @@ class ReservationConcurrencyTest {
     }
 
     @Test
+    void expiredHoldCannotBeCheckedOut() throws Exception {
+        TestDb.sku(db, "A", 500);
+        TestDb.stock(db, "A", "W1", 10, 0);
+        String id = idOf(r1.reservations.reserve("hold-2", body("A", 1)).body());
+        Thread.sleep(1300);
+        ApiResponse r = r2.checkout.checkout("co-2", "{\"reservationId\":\"" + id + "\",\"paymentToken\":\"ok\"}");
+        assertEquals(409, r.status());
+        assertTrue(r.body().contains("RESERVATION_EXPIRED"), r.body());
+        assertEquals(0L, TestDb.scalar(db, "SELECT count(*) FROM orders"));
+    }
+
+    @Test
     void safetyStockIsNeverSoldOnline() {
         TestDb.sku(db, "A", 500);
         TestDb.stock(db, "A", "S7", 3, 2);   // only 1 sellable online
@@ -120,6 +135,11 @@ class ReservationConcurrencyTest {
         ApiResponse z = r1.reservations.reserve("safe-2", body("Z", 2));
         assertEquals(409, z.status(), "2 units would dip into safety stock");
         TestDb.assertInvariants(db);
+    }
+
+    static String idOf(String json) {
+        int i = json.indexOf("\"reservationId\":\"") + 17;
+        return json.substring(i, i + 36);
     }
 
 }

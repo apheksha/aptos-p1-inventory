@@ -1,6 +1,11 @@
 package com.aptos.inventory;
 
 import com.aptos.inventory.allocation.Allocator;
+import com.aptos.inventory.checkout.CheckoutService;
+import com.aptos.inventory.checkout.HttpPaymentGateway;
+import com.aptos.inventory.checkout.PaymentGateway;
+import com.aptos.inventory.checkout.SagaHooks;
+import com.aptos.inventory.checkout.SagaRecoveryWorker;
 import com.aptos.inventory.db.Db;
 import com.aptos.inventory.idempotency.IdempotencyStore;
 import com.aptos.inventory.reservation.ExpirySweeper;
@@ -46,8 +51,20 @@ public class AppConfig {
     }
 
     @Bean
+    PaymentGateway paymentGateway(AppSettings s) {
+        return new HttpPaymentGateway(s.paymentBaseUrl(), s.paymentTimeoutMillis());
+    }
+
+    @Bean
     ReservationService reservationService(Db db, IdempotencyStore idempotency, Allocator allocator, AppSettings s) {
         return new ReservationService(db, idempotency, allocator, s.reservationTtlSeconds());
+    }
+
+    @Bean
+    CheckoutService checkoutService(Db db, IdempotencyStore idempotency, ReservationService reservations,
+                                    PaymentGateway payments, AppSettings s) {
+        return new CheckoutService(db, idempotency, reservations, payments, s.replicaId(), s.sagaLeaseSeconds(),
+                SagaHooks.NONE);
     }
 
     @Bean
@@ -58,5 +75,10 @@ public class AppConfig {
     @Bean
     ExpirySweeper expirySweeper(Db db) {
         return new ExpirySweeper(db);
+    }
+
+    @Bean
+    SagaRecoveryWorker sagaRecoveryWorker(CheckoutService checkout) {
+        return new SagaRecoveryWorker(checkout);
     }
 }

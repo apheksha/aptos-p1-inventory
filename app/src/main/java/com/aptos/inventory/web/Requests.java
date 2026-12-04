@@ -13,13 +13,17 @@ public final class Requests {
     public record Reserve(Map<String, Integer> demand, Point shipTo) {
     }
 
+    /** Either reservationId is set (two-step flow) or demand + shipTo are (one-step checkout). */
+    public record Checkout(UUID reservationId, Map<String, Integer> demand, Point shipTo, String paymentToken) {
+    }
+
     public record LineJson(String sku, Integer qty) {
     }
 
     public record PointJson(Double x, Double y) {
     }
 
-    public record BodyJson(List<LineJson> lines, PointJson shipTo) {
+    public record BodyJson(String reservationId, List<LineJson> lines, PointJson shipTo, String paymentToken) {
     }
 
     private static final int MAX_LINES = 50;
@@ -40,6 +44,20 @@ public final class Requests {
     public static Reserve reserve(String body) {
         BodyJson json = parse(body);
         return new Reserve(demand(json.lines()), point(json.shipTo()));
+    }
+
+    public static Checkout checkout(String body) {
+        BodyJson json = parse(body);
+        if (json.paymentToken() == null || json.paymentToken().isBlank()) {
+            throw bad("paymentToken is required");
+        }
+        if (json.reservationId() != null) {
+            if (json.lines() != null) {
+                throw bad("send either reservationId or lines, not both");
+            }
+            return new Checkout(uuid(json.reservationId(), "reservationId"), null, null, json.paymentToken());
+        }
+        return new Checkout(null, demand(json.lines()), point(json.shipTo()), json.paymentToken());
     }
 
     public static UUID uuid(String value, String field) {

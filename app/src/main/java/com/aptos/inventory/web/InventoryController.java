@@ -1,6 +1,7 @@
 package com.aptos.inventory.web;
 
 import com.aptos.inventory.AppSettings;
+import com.aptos.inventory.checkout.CheckoutService;
 import com.aptos.inventory.reservation.ReservationService;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,11 +22,14 @@ public class InventoryController {
     private static final String KEY = "Idempotency-Key";
 
     private final ReservationService reservations;
+    private final CheckoutService checkout;
     private final QueryService queries;
     private final String replicaId;
 
-    public InventoryController(ReservationService reservations, QueryService queries, AppSettings settings) {
+    public InventoryController(ReservationService reservations, CheckoutService checkout, QueryService queries,
+                               AppSettings settings) {
         this.reservations = reservations;
+        this.checkout = checkout;
         this.queries = queries;
         this.replicaId = settings.replicaId();
     }
@@ -34,6 +38,17 @@ public class InventoryController {
     public ResponseEntity<String> reserve(@RequestHeader(name = KEY, required = false) String key,
                                           @RequestBody(required = false) String body) {
         return http(reservations.reserve(key, body));
+    }
+
+    @PostMapping("/checkout")
+    public ResponseEntity<String> checkout(@RequestHeader(name = KEY, required = false) String key,
+                                           @RequestBody(required = false) String body) {
+        return http(checkout.checkout(key, body));
+    }
+
+    @GetMapping("/orders/{id}")
+    public ResponseEntity<String> order(@PathVariable("id") String id) {
+        return http(queries.order(id));
     }
 
     @GetMapping("/reservations/{id}")

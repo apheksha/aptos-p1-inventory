@@ -1,4 +1,4 @@
-# docker compose up --build   -> Postgres and two app replicas (:8081, :8082)
+# docker compose up --build   -> Postgres, payment mock, two app replicas (:8081, :8082)
 # docker compose --profile test run --rm tests   -> JUnit suite against the compose Postgres
 services:
   postgres:
@@ -18,6 +18,14 @@ services:
       timeout: 3s
       retries: 30
 
+  payment-mock:
+    build: ./harness
+    environment:
+      PORT: "9000"
+      MOCK_SEED: aptos
+    ports:
+      - "9000:9000"
+
   app1: &app
     build: ./app
     environment: &app-env
@@ -25,12 +33,15 @@ services:
       DATABASE_URL: jdbc:postgresql://postgres:5432/inventory
       DATABASE_USER: inventory
       DATABASE_PASSWORD: inventory
+      PAYMENT_BASE_URL: http://payment-mock:9000
       RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-300}
     ports:
       - "8081:8080"
     depends_on:
       postgres:
         condition: service_healthy
+      payment-mock:
+        condition: service_started
 
   app2:
     <<: *app
