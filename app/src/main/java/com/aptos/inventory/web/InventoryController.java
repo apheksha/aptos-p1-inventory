@@ -51,6 +51,11 @@ public class InventoryController {
         return http(queries.order(id));
     }
 
+    @GetMapping("/orders/{id}/allocation")
+    public ResponseEntity<String> orderAllocation(@PathVariable("id") String id) {
+        return http(queries.orderAllocation(id));
+    }
+
     @GetMapping("/reservations/{id}")
     public ResponseEntity<String> reservation(@PathVariable("id") String id) {
         return http(queries.reservation(id));
@@ -59,6 +64,11 @@ public class InventoryController {
     @GetMapping("/stock/{sku}")
     public ResponseEntity<String> stock(@PathVariable("sku") String sku) {
         return http(queries.stock(sku));
+    }
+
+    @PostMapping("/allocations/plan")
+    public ResponseEntity<String> plan(@RequestBody(required = false) String body) {
+        return http(queries.preview(body));
     }
 
     private ResponseEntity<String> http(ApiResponse r) {

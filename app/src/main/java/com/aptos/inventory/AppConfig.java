@@ -46,8 +46,8 @@ public class AppConfig {
     }
 
     @Bean
-    Allocator allocator() {
-        return new Allocator();
+    Allocator allocator(AppSettings s) {
+        return new Allocator(s.allocationSearchBudget());
     }
 
     @Bean
@@ -68,8 +68,8 @@ public class AppConfig {
     }
 
     @Bean
-    QueryService queryService(Db db) {
-        return new QueryService(db);
+    QueryService queryService(Db db, Allocator allocator) {
+        return new QueryService(db, allocator);
     }
 
     @Bean

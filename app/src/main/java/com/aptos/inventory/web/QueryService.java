@@ -1,6 +1,11 @@
 package com.aptos.inventory.web;
 
+import com.aptos.inventory.allocation.Allocator;
+import com.aptos.inventory.allocation.Assignment;
+import com.aptos.inventory.allocation.NodeStock;
+import com.aptos.inventory.allocation.Plan;
 import com.aptos.inventory.db.Db;
+import com.aptos.inventory.reservation.StockLedger;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.sql.Connection;
@@ -12,13 +17,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Read-only endpoints: orders, reservations and stock. */
+/** Read-only endpoints: orders, reservations, stock, and the allocation dry run / explanation. */
 public final class QueryService {
 
     private final Db db;
+    private final Allocator allocator;
 
-    public QueryService(Db db) {
+    public QueryService(Db db, Allocator allocator) {
         this.db = db;
+        this.allocator = allocator;
     }
 
     public ApiResponse order(String rawId) {
@@ -41,6 +48,18 @@ public final class QueryService {
                         "amountMinor", row.get().amount(), "reservationId", row.get().reservationId(),
                         "paymentAttempts", row.get().attempts(), "shipments", shipments(c, id), "history", history));
             });
+        } catch (ApiResponse.Rejected e) {
+            return e.response();
+        }
+    }
+
+    /** Level 3 "why this node": the explanation recorded when the order's units were allocated. */
+    public ApiResponse orderAllocation(String rawId) {
+        try {
+            UUID id = Requests.uuid(rawId, "orderId");
+            return db.tx(c -> Db.one(c, "SELECT r.plan FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = ?",
+                            rs -> ApiResponse.of(200, Json.obj("orderId", id.toString(), "allocation", tree(rs.getString("plan")))), id)
+                    .orElse(ApiResponse.error(404, "ORDER_NOT_FOUND", "No order " + id)));
         } catch (ApiResponse.Rejected e) {
             return e.response();
         }
@@ -89,6 +108,25 @@ public final class QueryService {
             }
             return ApiResponse.of(200, Json.obj("sku", sku, "nodes", nodes));
         });
+    }
+
+    /** POST /allocations/plan: dry run against current stock, holds nothing. */
+    public ApiResponse preview(String body) {
+        try {
+            Requests.Preview p = Requests.preview(body);
+            List<NodeStock> candidates = db.tx(c -> StockLedger.candidates(c, p.demand().keySet(), p.shipTo(), false));
+            Plan plan = p.greedy() ? allocator.greedy(p.demand(), candidates) : allocator.plan(p.demand(), candidates);
+            List<Map<String, Object>> lines = new ArrayList<>();
+            for (Assignment a : plan.assignments()) {
+                lines.add(Json.obj("sku", a.sku(), "nodeId", a.nodeId(), "qty", a.qty()));
+            }
+            return ApiResponse.of(200, Json.obj("strategy", p.greedy() ? "greedy" : "optimal",
+                    "feasible", plan.feasible(), "shipments", plan.shipments(),
+                    "distanceKm", Math.round(plan.distanceKm() * 10) / 10.0, "nodes", plan.nodes(),
+                    "lines", lines, "explanation", plan.explanation()));
+        } catch (ApiResponse.Rejected e) {
+            return e.response();
+        }
     }
 
     private static List<Map<String, Object>> shipments(Connection c, UUID orderId) throws SQLException {

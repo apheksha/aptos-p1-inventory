@@ -17,13 +17,17 @@ public final class Requests {
     public record Checkout(UUID reservationId, Map<String, Integer> demand, Point shipTo, String paymentToken) {
     }
 
+    public record Preview(Map<String, Integer> demand, Point shipTo, boolean greedy) {
+    }
+
     public record LineJson(String sku, Integer qty) {
     }
 
     public record PointJson(Double x, Double y) {
     }
 
-    public record BodyJson(String reservationId, List<LineJson> lines, PointJson shipTo, String paymentToken) {
+    public record BodyJson(String reservationId, List<LineJson> lines, PointJson shipTo,
+                           String paymentToken, String strategy) {
     }
 
     private static final int MAX_LINES = 50;
@@ -58,6 +62,15 @@ public final class Requests {
             return new Checkout(uuid(json.reservationId(), "reservationId"), null, null, json.paymentToken());
         }
         return new Checkout(null, demand(json.lines()), point(json.shipTo()), json.paymentToken());
+    }
+
+    public static Preview preview(String body) {
+        BodyJson json = parse(body);
+        String strategy = json.strategy() == null ? "optimal" : json.strategy();
+        if (!strategy.equals("optimal") && !strategy.equals("greedy")) {
+            throw bad("strategy must be optimal or greedy");
+        }
+        return new Preview(demand(json.lines()), point(json.shipTo()), strategy.equals("greedy"));
     }
 
     public static UUID uuid(String value, String field) {

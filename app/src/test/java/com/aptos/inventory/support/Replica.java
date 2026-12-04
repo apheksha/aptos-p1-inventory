@@ -25,7 +25,7 @@ public final class Replica {
     public Replica(Db db, PaymentGateway payments, String id, int ttlSeconds, SagaHooks hooks) {
         this.id = id;
         IdempotencyStore idempotency = new IdempotencyStore(db, 30_000);
-        Allocator allocator = new Allocator();
+        Allocator allocator = new Allocator(200_000);
         this.reservations = new ReservationService(db, idempotency, allocator, ttlSeconds);
         this.checkout = new CheckoutService(db, idempotency, reservations, payments, id, 15, hooks);
         this.sweeper = new ExpirySweeper(db);
