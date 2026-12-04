@@ -4,30 +4,47 @@
 
 This is my solution for Problem 1. It's a backend that holds stock for a customer's cart, takes payment, and picks which warehouse or store ships the order. It must never sell more than what's in stock, even with two copies of the app running.
 
-It's built with Java 21, Spring Boot and PostgreSQL.
-
-I planned the design first. [DESIGN.md](DESIGN.md) lists the hard parts and how I'll handle each one.
+It's built with Java 21, Spring Boot and PostgreSQL. The design is in [DESIGN.md](DESIGN.md).
 
 ## What's done
 
-- The design document
-- The project setup and the database tables. The stock table has a rule (a CHECK constraint) that blocks any change that would sell more than we have.
+- Design document, project setup, database tables
+- Holding stock. When a cart is held, the app locks only the stock rows for the items in that cart, so other carts aren't blocked. Holds last 5 minutes, and each app copy runs a background job that gives expired holds back to stock, with no API call needed.
+- Every POST request needs an `Idempotency-Key`, so sending the same request twice does nothing extra.
 
 ## What's next
 
-- Holding stock for 5 minutes without overselling
-- Checkout with payment, including when payment times out, and recovering after a crash
-- Better warehouse/store choice, so orders ship in fewer boxes
-- Test scripts: test data, fake payment service, load test, and checks
+- Checkout with payment, and recovering after a crash
+- Better warehouse/store choice. For now each item just comes from the nearest place that has it.
+- Test scripts
 
 ## How to run it
-
-You need Docker. From this folder:
 
 ```bash
 docker compose up --build -d
 curl localhost:8081/actuator/health
-curl localhost:8082/actuator/health
 ```
 
-Both should say `UP`. Postgres runs on port 55432 (username, password and database name are all `inventory`). The tables are created automatically when the app starts.
+To see holds expire faster: `RESERVATION_TTL_SECONDS=20 docker compose up --build -d`
+
+## Using the API
+
+Hold items:
+
+```bash
+curl -X POST localhost:8081/reservations \
+  -H 'Idempotency-Key: r-1' -H 'Content-Type: application/json' \
+  -d '{"lines":[{"sku":"A","qty":3}],"shipTo":{"x":0,"y":0}}'
+```
+
+- `POST /reservations`: 201 if held, 409 if out of stock
+- `GET /reservations/{id}`: details of a hold
+- `GET /stock/{sku}`: stock at every location
+
+## Tests
+
+```bash
+docker compose --profile test run --rm tests
+```
+
+The tests use a real Postgres database. They check that two people can't both buy the last item, that heavy traffic never oversells, that holds expire properly, and that safety stock is never sold online.

@@ -1,6 +1,11 @@
 package com.aptos.inventory;
 
+import com.aptos.inventory.allocation.Allocator;
 import com.aptos.inventory.db.Db;
+import com.aptos.inventory.idempotency.IdempotencyStore;
+import com.aptos.inventory.reservation.ExpirySweeper;
+import com.aptos.inventory.reservation.ReservationService;
+import com.aptos.inventory.web.QueryService;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,5 +33,30 @@ public class AppConfig {
     @Bean
     Db db(DataSource dataSource) {
         return new Db(dataSource);
+    }
+
+    @Bean
+    IdempotencyStore idempotencyStore(Db db, AppSettings s) {
+        return new IdempotencyStore(db, s.idempotencyWaitMillis());
+    }
+
+    @Bean
+    Allocator allocator() {
+        return new Allocator();
+    }
+
+    @Bean
+    ReservationService reservationService(Db db, IdempotencyStore idempotency, Allocator allocator, AppSettings s) {
+        return new ReservationService(db, idempotency, allocator, s.reservationTtlSeconds());
+    }
+
+    @Bean
+    QueryService queryService(Db db) {
+        return new QueryService(db);
+    }
+
+    @Bean
+    ExpirySweeper expirySweeper(Db db) {
+        return new ExpirySweeper(db);
     }
 }
