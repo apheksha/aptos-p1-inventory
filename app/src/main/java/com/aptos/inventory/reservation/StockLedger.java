@@ -61,6 +61,15 @@ public final class StockLedger {
         return out;
     }
 
+    /** Locks every stock row of these SKUs in (sku, node) order. Used by HotSkuQueue before a batch. */
+    public static void lock(Connection c, Collection<String> skus) throws SQLException {
+        if (skus.isEmpty()) {
+            return;
+        }
+        Db.query(c, "SELECT 1 FROM stock WHERE sku IN (" + Db.placeholders(skus.size()) + ") "
+                + "ORDER BY sku, node_id FOR UPDATE", rs -> 1, skus.toArray());
+    }
+
     /** Moves units from available to reserved. The rows must already be locked by candidates(lock=true). */
     public static void hold(Connection c, List<Assignment> assignments) throws SQLException {
         List<Assignment> sorted = new ArrayList<>(assignments);

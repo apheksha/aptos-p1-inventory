@@ -18,11 +18,21 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import org.junit.jupiter.api.Test;
 
-/** A small in-process version of the harness run: concurrency + random payment outcomes + recovery. */
+/** A small in-process version of the harness run: concurrency + random payment outcomes + recovery,
+ * once on the direct path and once with every SKU going through the hot-SKU queues. */
 class CheckoutLoadInvariantTest {
 
     @Test
     void concurrentCheckoutsOnTwoReplicasKeepStockAndMoneyConsistent() throws Exception {
+        runLoad(false);
+    }
+
+    @Test
+    void sameLoadThroughTheHotSkuQueuesStaysConsistent() throws Exception {
+        runLoad(true);
+    }
+
+    private static void runLoad(boolean hotSkus) throws Exception {
         Db db = TestDb.fresh();
         FakePayments payments = new FakePayments();
         Replica r1 = new Replica(db, payments, "r1");
@@ -39,6 +49,10 @@ class CheckoutLoadInvariantTest {
                     TestDb.stock(db, "K" + s, n, 1 + rnd.nextInt(4), n.startsWith("S") ? 1 : 0);
                 }
             }
+        }
+
+        if (hotSkus) {
+            Replica.markHot(db, "K%", r1, r2);
         }
 
         List<Callable<ApiResponse>> calls = new ArrayList<>();

@@ -18,11 +18,12 @@
                        charges / lookup / void             ▼
                                                     Postgres 16 (single source of truth)
 ```
-`InventoryController` (HTTP only) → `ReservationService` / `CheckoutService` → `StockLedger` (every stock write) + `Allocator` (pure function) + `IdempotencyStore`. The code is plain JDBC with hand-written SQL, because the concurrency guarantees *are* the SQL.
+`InventoryController` (HTTP only) → `ReservationService` / `CheckoutService` → `HotSkuQueue` (batches requests for hot SKUs) → `StockLedger` (every stock write) + `Allocator` (pure function) + `IdempotencyStore`. The code is plain JDBC with hand-written SQL, because the concurrency guarantees *are* the SQL.
 
 ## 3. Data model
 | table | purpose |
 |---|---|
+| `skus(sku, price_minor, hot)` | `hot` sends a SKU through the per-SKU batching queue (migration V2) |
 | `stock(sku, node_id, on_hand, safety_stock, reserved, sold)` | `available = on_hand − reserved − sold`. `CHECK (reserved + sold ≤ max(on_hand − safety, 0))` means no commit can oversell or touch safety stock |
 | `reservations` + `reservation_lines(sku, node_id, qty)` | units held per node. Status `HELD → CHECKOUT → CONSUMED` or `RELEASED/EXPIRED`. These lines are the ledger behind `stock.reserved` |
 | `orders` | saga state (`status`), `lease_owner`, `lease_until`, `next_attempt_at`, `amount_minor`, unique `idempotency_key` |
@@ -31,7 +32,7 @@
 | `order_events` | audit: which replica moved which order to which state |
 
 ## 4. Consistency model
-- **Strong consistency on one database, READ COMMITTED plus explicit locks.** A reservation runs `SELECT … WHERE sku IN (cart) FOR UPDATE ORDER BY sku, node_id`, plans on the locked numbers, then increments `reserved`. Carts with disjoint SKUs never wait for each other. A fixed lock order means no deadlocks (and deadlock/serialization errors are retried anyway). I chose this over SERIALIZABLE because we lock exactly what we touch, which causes fewer aborts under a flash sale. The cost: all buyers of one hot SKU queue on its rows (see §7).
+- **Strong consistency on one database, READ COMMITTED plus explicit locks.** A reservation runs `SELECT … WHERE sku IN (cart) FOR UPDATE ORDER BY sku, node_id`, plans on the locked numbers, then increments `reserved`. Carts with disjoint SKUs never wait for each other. A fixed lock order means no deadlocks (and deadlock/serialization errors are retried anyway). I chose this over SERIALIZABLE because we lock exactly what we touch, which causes fewer aborts under a flash sale. The cost: all buyers of one hot SKU take turns on its rows; the hot-SKU queue in §6 cuts that cost.
 - **Units are held on specific nodes at reserve time**, chosen by the allocator. Allocation after payment therefore converts `reserved → sold` and *cannot fail for lack of stock*, so a successful charge never needs a refund.
 - **Expiry without an API call:** every replica's sweeper runs `SELECT … WHERE status='HELD' AND expires_at ≤ now() FOR UPDATE SKIP LOCKED`, releases the lines and marks them EXPIRED in one transaction. Checkout moves `HELD → CHECKOUT` with a compare-and-set, so the sweeper and checkout cannot both win.
 - **Idempotency:** the key is inserted (`ON CONFLICT DO NOTHING`) *inside* the business transaction. A concurrent duplicate blocks on the unique index until the first transaction commits, then waits for the stored response. The response is written in the same transaction as the state it describes. Same key with a different body → `422`.
@@ -46,6 +47,8 @@
 For a fixed set of nodes, feasibility only needs "the set together has enough of every SKU". So the allocator searches **sets**:
 iterative deepening on set size *k* (from a lower bound: per SKU, the fewest nodes that could cover it). For each *k*, it runs depth-first branch-and-bound over nodes sorted by distance. It prunes when (a) the cheapest completion is already longer than the best plan of size *k* (prefix sums), or (b) the remaining nodes cannot cover some SKU (suffix sums). **Dominance:** if node *b* has ≥ *k* nodes that each have at least as much of every line and are no farther, *b* is skipped at size *k*, because one of them can always replace it. The incumbent is the greedy plan, and the search stops after **200,000 search nodes** (deterministic, unlike a time limit). If the budget runs out, the result is still ≤ greedy and is flagged `optimal:false`. The cost is exponential in the worst case but bounded by the budget; a 205-node, 6-line order takes ~20 ms. **Evidence:** a property test matches brute force on 3,000 random instances. On the harness set of 300 orders, greedy splits **95.3%** of orders and the engine **13.3%**. `GET /orders/{id}/allocation` explains why each node was or wasn't used.
 
+**Hot SKUs (Level 3).** Row locks make all buyers of one SKU take turns: each locks the rows, works, commits, and only then can the next start. For SKUs flagged `hot`, each replica keeps a queue per SKU. One worker takes everything that piled up while its last batch ran, and does it in one transaction. It claims all the Idempotency-Keys first, then locks the SKU rows once in the usual order, then runs each request. The SQL, locks and CHECK constraint are unchanged; only the number of lock hand-offs and commits drops. Batches form only under load, so a lone request isn't delayed. If a batch fails, each request is retried in its own transaction. **Measured:** 1,500 single-unit reservations on one SKU went from about 230–250 to 560–590 requests/s (2.2–2.6x), and p95 fell from about 1 s to under 300 ms.
+
 ## 7. Failure modes
 | failure | handling |
 |---|---|
@@ -56,11 +59,12 @@ iterative deepening on set size *k* (from a lower bound: per SKU, the fewest nod
 | charge lands after we gave up | impossible to apply: we void the ref first, provider rejects later charges |
 | abandoned cart | sweeper releases at expiry on any replica, exactly once |
 | duplicate/concurrent retries | unique key + stored response; identical body on replay |
-| hot SKU (all buyers on one row) | correct but serialised: throughput bound by one row's lock (accepted; see below) |
+| hot SKU (all buyers on one row) | flagged SKUs go through the per-SKU queue: one transaction per batch, same locks |
+| one request in a batch fails | batch rolls back, each request is retried alone, so only the bad one fails |
 | Postgres down | API returns 5xx, nothing half-written; sagas resume when it is back |
 
 ## 8. Deliberately left out (and the risk)
-- **Hot-SKU sharding (Level 3)** is not built. One SKU's rows serialise its buyers; at flash-sale scale this caps per-SKU throughput (fine at 5,000 orders, ~25 s in the harness). Next step: split a node's stock into N counter shards, or a queue per SKU.
+- **Cross-replica hot-SKU routing.** The queue batches within one replica, so two replicas still alternate on the same rows. Routing each hot SKU to one replica would remove that; sharded counters would go further but change the ledger.
 - **Re-optimising allocation after payment.** The plan is fixed at reserve time. Stock released later is not used to improve an existing hold.
 - **Refund path.** It isn't needed, because units are held before charging. A real system still needs one for customer cancellations.
 - **Idempotency-key retention.** Keys are kept forever (a real system would expire them after 24 h). There is no auth or rate limiting. Postgres is a single instance, with no HA.

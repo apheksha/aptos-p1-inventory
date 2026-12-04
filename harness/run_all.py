@@ -2,7 +2,7 @@
 """The full Definition-of-Done run, in one command (stack must be up: docker compose up -d).
 
   1. seed data          5. replay 500 random Idempotency-Keys
-  2. worked examples    6. allocation split-shipment test vs greedy
+  2. worked examples    6. allocation split-shipment test vs greedy, hot-SKU throughput
   3. (chaos) kill -9 replica 1 in the middle of a saga
   4. 5,000 concurrent checkouts across 50 SKUs (~1,200 units); with --chaos, kill -9 replica 1
      when 20% of the carts are done and restart it at 60%
@@ -45,6 +45,7 @@ def main():
         lib.wait_healthy([lib.APP1, lib.APP2])
     results.append(step("idempotent replay", "harness/replay_idempotency.py", "--count", "500"))
     results.append(step("allocation vs greedy", "harness/allocation_bench.py"))
+    results.append(step("hot-SKU queue throughput", "harness/hot_sku_bench.py"))
     results.append(step("hold expiry (worked example)", "harness/scenarios.py", "--finish-expiry"))
     results.append(step("invariants after the system is quiet", "harness/check_invariants.py", "--final", "--wait", "420"))
 

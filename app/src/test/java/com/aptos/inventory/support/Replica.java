@@ -7,6 +7,7 @@ import com.aptos.inventory.checkout.SagaHooks;
 import com.aptos.inventory.db.Db;
 import com.aptos.inventory.idempotency.IdempotencyStore;
 import com.aptos.inventory.reservation.ExpirySweeper;
+import com.aptos.inventory.reservation.HotSkuQueue;
 import com.aptos.inventory.reservation.ReservationService;
 import java.util.List;
 import java.util.UUID;
@@ -21,18 +22,28 @@ public final class Replica {
     public final ReservationService reservations;
     public final CheckoutService checkout;
     public final ExpirySweeper sweeper;
+    public final HotSkuQueue hotSkus;
 
     public Replica(Db db, PaymentGateway payments, String id, int ttlSeconds, SagaHooks hooks) {
         this.id = id;
         IdempotencyStore idempotency = new IdempotencyStore(db, 30_000);
         Allocator allocator = new Allocator(200_000);
-        this.reservations = new ReservationService(db, idempotency, allocator, ttlSeconds);
-        this.checkout = new CheckoutService(db, idempotency, reservations, payments, id, 15, hooks);
+        this.hotSkus = new HotSkuQueue(db, 50);
+        this.reservations = new ReservationService(idempotency, allocator, hotSkus, ttlSeconds);
+        this.checkout = new CheckoutService(db, idempotency, reservations, hotSkus, payments, id, 15, hooks);
         this.sweeper = new ExpirySweeper(db);
     }
 
     public Replica(Db db, PaymentGateway payments, String id) {
         this(db, payments, id, 300, SagaHooks.NONE);
+    }
+
+    /** Marks SKUs hot in the database and makes this replica re-read the list (what the scheduler does). */
+    public static void markHot(Db db, String skuPattern, Replica... replicas) {
+        db.tx(c -> Db.update(c, "UPDATE skus SET hot = true WHERE sku LIKE ?", skuPattern));
+        for (Replica r : replicas) {
+            r.hotSkus.refreshHotSkus();
+        }
     }
 
     /** One pass of the recovery loop, run inline. Returns how many sagas it claimed. */

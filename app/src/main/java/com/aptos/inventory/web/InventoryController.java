@@ -2,6 +2,7 @@ package com.aptos.inventory.web;
 
 import com.aptos.inventory.AppSettings;
 import com.aptos.inventory.checkout.CheckoutService;
+import com.aptos.inventory.reservation.HotSkuQueue;
 import com.aptos.inventory.reservation.ReservationService;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -24,13 +25,15 @@ public class InventoryController {
     private final ReservationService reservations;
     private final CheckoutService checkout;
     private final QueryService queries;
+    private final HotSkuQueue hotSkuQueue;
     private final String replicaId;
 
     public InventoryController(ReservationService reservations, CheckoutService checkout, QueryService queries,
-                               AppSettings settings) {
+                               HotSkuQueue hotSkuQueue, AppSettings settings) {
         this.reservations = reservations;
         this.checkout = checkout;
         this.queries = queries;
+        this.hotSkuQueue = hotSkuQueue;
         this.replicaId = settings.replicaId();
     }
 
@@ -69,6 +72,12 @@ public class InventoryController {
     @PostMapping("/allocations/plan")
     public ResponseEntity<String> plan(@RequestBody(required = false) String body) {
         return http(queries.preview(body));
+    }
+
+    /** Per replica: how many hot-SKU batches ran and how big they got. */
+    @GetMapping("/stats/hot-sku-queue")
+    public ResponseEntity<String> hotSkuQueueStats() {
+        return http(ApiResponse.of(200, hotSkuQueue.stats()));
     }
 
     private ResponseEntity<String> http(ApiResponse r) {

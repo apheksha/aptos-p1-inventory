@@ -2,6 +2,7 @@ package com.aptos.inventory.checkout;
 
 import com.aptos.inventory.db.Db;
 import com.aptos.inventory.idempotency.IdempotencyStore;
+import com.aptos.inventory.reservation.HotSkuQueue;
 import com.aptos.inventory.reservation.ReservationService;
 import com.aptos.inventory.reservation.StockLedger;
 import com.aptos.inventory.web.ApiResponse;
@@ -51,16 +52,18 @@ public final class CheckoutService {
     private final Db db;
     private final IdempotencyStore idempotency;
     private final ReservationService reservations;
+    private final HotSkuQueue queue;
     private final PaymentGateway payments;
     private final String replicaId;
     private final int leaseSeconds;
     private final SagaHooks hooks;
 
-    public CheckoutService(Db db, IdempotencyStore idempotency, ReservationService reservations,
+    public CheckoutService(Db db, IdempotencyStore idempotency, ReservationService reservations, HotSkuQueue queue,
                            PaymentGateway payments, String replicaId, int leaseSeconds, SagaHooks hooks) {
         this.db = db;
         this.idempotency = idempotency;
         this.reservations = reservations;
+        this.queue = queue;
         this.payments = payments;
         this.replicaId = replicaId;
         this.leaseSeconds = leaseSeconds;
@@ -72,7 +75,11 @@ public final class CheckoutService {
             Requests.requireIdempotencyKey(key);
             Requests.Checkout request = Requests.checkout(body);
             String hash = IdempotencyStore.hash(ENDPOINT, body);
-            Start start = db.tx(c -> begin(c, key, hash, request));
+            Start start = queue.execute(new HotSkuQueue.Job<Start>(
+                    request.demand() == null ? List.of() : request.demand().keySet(),
+                    c -> idempotency.claim(c, key, hash),
+                    c -> begin(c, key, request),
+                    new Start(null, null)));
             if (start.response() != null) {
                 return start.response();
             }
@@ -86,11 +93,8 @@ public final class CheckoutService {
         }
     }
 
-    /** Step 1, one transaction: claim the key, take ownership of the stock, create the order. */
-    private Start begin(Connection c, String key, String hash, Requests.Checkout request) throws SQLException {
-        if (!idempotency.claim(c, key, hash)) {
-            return new Start(null, null);
-        }
+    /** Step 1, in the same transaction as the key claim: take ownership of the stock, create the order. */
+    private Start begin(Connection c, String key, Requests.Checkout request) throws SQLException {
         UUID reservationId;
         if (request.reservationId() != null) {
             // The sweeper only touches HELD rows, so once this commits the hold cannot expire under us.

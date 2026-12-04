@@ -9,6 +9,7 @@ import com.aptos.inventory.checkout.SagaRecoveryWorker;
 import com.aptos.inventory.db.Db;
 import com.aptos.inventory.idempotency.IdempotencyStore;
 import com.aptos.inventory.reservation.ExpirySweeper;
+import com.aptos.inventory.reservation.HotSkuQueue;
 import com.aptos.inventory.reservation.ReservationService;
 import com.aptos.inventory.web.QueryService;
 import java.util.UUID;
@@ -56,14 +57,20 @@ public class AppConfig {
     }
 
     @Bean
-    ReservationService reservationService(Db db, IdempotencyStore idempotency, Allocator allocator, AppSettings s) {
-        return new ReservationService(db, idempotency, allocator, s.reservationTtlSeconds());
+    HotSkuQueue hotSkuQueue(Db db, @Value("${app.hot-sku-max-batch}") int maxBatch) {
+        return new HotSkuQueue(db, maxBatch);
+    }
+
+    @Bean
+    ReservationService reservationService(IdempotencyStore idempotency, Allocator allocator, HotSkuQueue queue,
+                                          AppSettings s) {
+        return new ReservationService(idempotency, allocator, queue, s.reservationTtlSeconds());
     }
 
     @Bean
     CheckoutService checkoutService(Db db, IdempotencyStore idempotency, ReservationService reservations,
-                                    PaymentGateway payments, AppSettings s) {
-        return new CheckoutService(db, idempotency, reservations, payments, s.replicaId(), s.sagaLeaseSeconds(),
+                                    HotSkuQueue queue, PaymentGateway payments, AppSettings s) {
+        return new CheckoutService(db, idempotency, reservations, queue, payments, s.replicaId(), s.sagaLeaseSeconds(),
                 SagaHooks.NONE);
     }
 

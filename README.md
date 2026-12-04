@@ -65,7 +65,7 @@ If app1 dies in the middle of an order, app2 finishes that order in about 15 sec
 docker compose --profile test run --rm tests
 ```
 
-There are 33 tests, and they run against a real Postgres database. They check things like:
+There are 38 tests, and they run against a real Postgres database. They check things like:
 
 - two people buying the last item at the same moment: only one gets it
 - holds expire and the stock comes back
@@ -73,6 +73,7 @@ There are 33 tests, and they run against a real Postgres database. They check th
 - sending the same request twice doesn't create two orders
 - the app crashing at every step of checkout
 - the shipping logic, compared with a brute-force answer on 3,000 random cases
+- the hot-item queue
 
 ## Using the API
 
@@ -110,8 +111,13 @@ Other endpoints:
 - `GET /reservations/{id}`: details of a hold
 - `GET /stock/{sku}`: stock at every location
 - `POST /allocations/plan`: try the shipping logic without holding anything
+- `GET /stats/hot-sku-queue`: numbers for the hot-item queue
 
 Payment test tokens: `tok_success`, `tok_decline`, `tok_timeout_charged`, `tok_timeout_not_charged`, `tok_timeout_late_charge`, `tok_slow_success`. Any other token gives a random result: 80% success, 15% decline, 5% timeout.
+
+## Hot items
+
+Items marked as "hot" (like flash-sale items) go through a queue. Without it, the app handles buyers of the same item one at a time. With it, the app groups the waiting buyers and handles them together in one database transaction. The safety rules stay exactly the same; it's just faster.
 
 ## Test scripts (harness folder)
 
@@ -121,6 +127,7 @@ Payment test tokens: `tok_success`, `tok_decline`, `tok_timeout_charged`, `tok_t
 - `load_checkout.py`: sends 5,000 orders at once, and can kill an app copy halfway
 - `replay_idempotency.py`: sends 500 old requests again and checks the answers are the same
 - `allocation_bench.py`: compares my shipping logic with the simple "nearest place for each item" approach
+- `hot_sku_bench.py`: measures how much faster the hot-item queue is
 - `check_invariants.py`: checks stock and money directly in the database
 - `run_all.py`: runs everything above in order
 
@@ -132,21 +139,22 @@ From my last full run, with app1 killed in the middle:
 - 5,000 orders were sent in 23 seconds, and every one got a final answer.
 - Sending 500 old requests again gave the same answers and created no new orders.
 - My shipping logic split 13.3% of orders into more than one shipment. The simple approach split 95.3%.
-- After the holds expired: no stock was left on hold, and for every item at every location, sold + on hold + available = what we started with. The payment service's charges matched the confirmed orders exactly.
+- The hot-item queue handled 2.2 to 2.6 times more orders per second for one item (about 250 up to 565), and slow requests got much faster (951 ms down to 285 ms).
+- After the holds expired: no stock was left on hold, and for every item at every location, sold + on hold + available = what we started with. The payment service's charges matched the 570 confirmed orders exactly.
 
 ## Known limits
 
 - If an app copy crashes during an order, the other copy waits about 15 seconds before taking that order over.
 - If the payment service is down for a long time, stock for "payment unknown" orders stays on hold. This is on purpose, because the customer may already have been charged.
 - The warehouse or store is picked when the cart is held. It isn't changed later, even if a better option frees up.
-- When one item is very popular, buyers of that item take turns on the same stock rows. It's still correct, but it limits how fast one item can sell.
+- The hot-item queue works inside each app copy, so the two copies still take turns on the same stock.
 - There's no login, old idempotency keys are never cleaned up, and there's only one database.
 
 ## If I had another week
 
 1. Re-check the shipping choice just before payment, in case a better option opened up.
 2. Add monitoring and alerts, for example for orders stuck on "payment unknown".
-3. Speed up very popular items by handling their buyers in groups (the Level 3 "hot item" task).
+3. Send all requests for a hot item to the same app copy.
 4. Use real road distances and shipping costs.
 5. Add database backup and failover, and a test that kills the database.
 

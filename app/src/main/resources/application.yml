@@ -15,7 +15,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 4   # sweeper and saga recovery must not queue behind each other
+        size: 4   # sweeper, saga recovery and hot-SKU refresh must not queue behind each other
 
 management:
   endpoints:
@@ -30,6 +30,8 @@ app:
   payment-base-url: ${PAYMENT_BASE_URL:http://localhost:9000}
   payment-timeout-ms: ${PAYMENT_TIMEOUT_MS:2000}
   allocation-search-budget: ${ALLOCATION_SEARCH_BUDGET:200000}
+  hot-sku-max-batch: ${HOT_SKU_MAX_BATCH:50}
   idempotency-wait-ms: ${IDEMPOTENCY_WAIT_MS:60000}
   sweep-interval-ms: 1000
   recovery-interval-ms: 500
+  hot-sku-refresh-ms: 5000

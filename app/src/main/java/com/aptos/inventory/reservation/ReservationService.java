@@ -30,15 +30,15 @@ public final class ReservationService {
         }
     }
 
-    private final Db db;
     private final IdempotencyStore idempotency;
     private final Allocator allocator;
+    private final HotSkuQueue queue;
     private final int ttlSeconds;
 
-    public ReservationService(Db db, IdempotencyStore idempotency, Allocator allocator, int ttlSeconds) {
-        this.db = db;
+    public ReservationService(IdempotencyStore idempotency, Allocator allocator, HotSkuQueue queue, int ttlSeconds) {
         this.idempotency = idempotency;
         this.allocator = allocator;
+        this.queue = queue;
         this.ttlSeconds = ttlSeconds;
     }
 
@@ -48,15 +48,15 @@ public final class ReservationService {
             Requests.Reserve request = Requests.reserve(body);
             String hash = IdempotencyStore.hash(ENDPOINT, body);
             // Claim, hold and store the response in ONE transaction: a crash anywhere rolls all of it back.
-            ApiResponse response = db.tx(c -> {
-                if (!idempotency.claim(c, key, hash)) {
-                    return null;
-                }
-                Hold hold = hold(c, request.demand(), request.shipTo(), "HELD");
-                ApiResponse r = hold.ok() ? ApiResponse.of(201, heldBody(hold)) : outOfStock(hold.plan());
-                idempotency.complete(c, key, r);
-                return r;
-            });
+            ApiResponse response = queue.execute(new HotSkuQueue.Job<ApiResponse>(request.demand().keySet(),
+                    c -> idempotency.claim(c, key, hash),
+                    c -> {
+                        Hold hold = hold(c, request.demand(), request.shipTo(), "HELD");
+                        ApiResponse r = hold.ok() ? ApiResponse.of(201, heldBody(hold)) : outOfStock(hold.plan());
+                        idempotency.complete(c, key, r);
+                        return r;
+                    },
+                    null));
             return response != null ? response : idempotency.await(key, hash);
         } catch (ApiResponse.Rejected e) {
             return e.response();

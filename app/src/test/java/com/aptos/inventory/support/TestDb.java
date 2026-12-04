@@ -26,15 +26,20 @@ public final class TestDb {
     private static final String USER = env("TEST_DB_USER", "inventory");
     private static final String PASSWORD = env("TEST_DB_PASSWORD", "inventory");
 
+    /** The Flyway migrations, applied in order (Flyway itself does this in the app). */
+    private static final List<String> MIGRATIONS = List.of("V1__init.sql", "V2__hot_skus.sql");
+
     private TestDb() {
     }
 
-    /** Drops everything, applies the Flyway migration, and returns a Db on the empty schema. */
+    /** Drops everything, applies the Flyway migrations, and returns a Db on the empty schema. */
     public static Db fresh() {
         DataSource ds = new SimpleDataSource();
         try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
             st.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-            st.execute(migration());
+            for (String migration : MIGRATIONS) {
+                st.execute(resource("/db/migration/" + migration));
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("cannot reset test database at " + URL, e);
         }
@@ -99,10 +104,10 @@ public final class TestDb {
         assertTrue(orderProblems.isEmpty(), "orders and shipments disagree: " + orderProblems);
     }
 
-    private static String migration() {
-        try (InputStream in = TestDb.class.getResourceAsStream("/db/migration/V1__init.sql")) {
+    private static String resource(String path) {
+        try (InputStream in = TestDb.class.getResourceAsStream(path)) {
             if (in == null) {
-                throw new IllegalStateException("migration not on classpath");
+                throw new IllegalStateException(path + " not on classpath");
             }
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {

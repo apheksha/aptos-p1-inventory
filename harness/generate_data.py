@@ -4,7 +4,8 @@ compares against).
 
 Data sets:
   FS-01..FS-50   flash-sale SKUs: 24 online-sellable units each (1,200 in total), spread over
-                 2 warehouses and 4 stores; stores keep 1 unit of safety stock
+                 2 warehouses and 4 stores; stores keep 1 unit of safety stock; marked hot, so
+                 they go through the per-SKU batching queue
   AL-01..AL-30   allocation test set: each warehouse carries ~70% of them, each store a few,
                  so nearest-node-per-line splits orders that one node could ship
   EX-*           the worked examples from the brief, on nodes far from everything else
@@ -45,7 +46,7 @@ def build(seed):
     skus, stock = [], []
     for i in range(1, 51):
         sku = f"FS-{i:02d}"
-        skus.append((sku, rnd.choice([1999, 2999, 4999, 7999, 12999])))
+        skus.append((sku, rnd.choice([1999, 2999, 4999, 7999, 12999]), "true"))
         w1, w2 = rnd.sample(sorted(WAREHOUSES), 2)
         stock += [(sku, w1, 8, 0), (sku, w2, 6, 0)]
         for store, sellable in zip(rnd.sample(stores, 4), (3, 3, 2, 2)):  # 8 + 6 + 10 = 24 sellable
@@ -53,7 +54,7 @@ def build(seed):
 
     al_skus = [f"AL-{i:02d}" for i in range(1, 31)]
     for sku in al_skus:
-        skus.append((sku, 1000))
+        skus.append((sku, 1000, "false"))
     for w in WAREHOUSES:
         for sku in al_skus:
             if rnd.random() < 0.7:
@@ -63,14 +64,16 @@ def build(seed):
             stock.append((sku, store, rnd.randint(3, 8), 1))
 
     for sku in sorted({s for s, _, _, _ in EXAMPLE_STOCK}):
-        skus.append((sku, 1250))
+        skus.append((sku, 1250, "false"))
     stock += EXAMPLE_STOCK
     return nodes, skus, stock
 
 
 def values(rows):
     def lit(v):
-        return str(v) if isinstance(v, (int, float)) else "'" + str(v).replace("'", "''") + "'"
+        if isinstance(v, (int, float)) or v in ("true", "false"):
+            return str(v)
+        return "'" + str(v).replace("'", "''") + "'"
     return ",\n".join("(" + ", ".join(lit(v) for v in row) + ")" for row in rows)
 
 
@@ -85,7 +88,7 @@ def main():
     if args.reset:
         sql += f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE;\n"
     sql += f"INSERT INTO nodes (id, kind, x_km, y_km) VALUES\n{values(nodes)};\n"
-    sql += f"INSERT INTO skus (sku, price_minor) VALUES\n{values(skus)};\n"
+    sql += f"INSERT INTO skus (sku, price_minor, hot) VALUES\n{values(skus)};\n"
     sql += f"INSERT INTO stock (sku, node_id, on_hand, safety_stock) VALUES\n{values(stock)};\n"
     sql += "COMMIT;\n"
     lib.psql_script(sql)
