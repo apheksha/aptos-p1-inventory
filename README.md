@@ -2,68 +2,160 @@
 
 ## What this is
 
-This is my solution for Problem 1. It's a backend that holds stock for a customer's cart, takes payment, and picks which warehouse or store ships the order. It must never sell more than what's in stock, even with two copies of the app running.
+This is my solution for Problem 1. It's a backend that:
 
-It's built with Java 21, Spring Boot and PostgreSQL. The design is in [DESIGN.md](DESIGN.md).
+- holds stock for a customer's cart for 5 minutes
+- takes payment and confirms the order
+- picks which warehouse or store ships the order
+- never sells more than what's in stock, even with two copies of the app running and one of them crashing
 
-## What's done
+It's built with Java 21, Spring Boot and PostgreSQL. The test scripts are in the `harness` folder and are written in Python.
 
-- Design document, project setup, database tables
-- Holding stock for 5 minutes without overselling, with an `Idempotency-Key` on every POST request
-- Checkout:
-  - If the payment is declined, the stock is given back.
-  - If the payment times out, we don't know whether the customer was charged, so the stock stays on hold and the app checks with the payment service later.
-  - If an app copy crashes in the middle of an order, the other copy finishes it.
-- A fake payment service (`harness/payment_mock.py`)
-
-- Better warehouse/store choice. The app now looks for the fewest shipments first, then the shortest distance. It starts from the simple answer, so it's never worse, and the search has a limit, so it's never slow. It can also explain why it picked each place.
-
-## What's next
-
-- The rest of the test scripts
+How I designed it is in [DESIGN.md](DESIGN.md).
 
 ## How to run it
 
-```bash
-docker compose up --build -d             # database, fake payment service, app1 (8081), app2 (8082)
-docker compose kill -s SIGKILL app1      # kill one app copy
-docker compose start app1                # bring it back
-```
-
-While app1 is down, app2 finishes any order app1 was in the middle of, in about 15 seconds.
-
-## Using the API
-
-Every POST request needs an `Idempotency-Key` header.
+You need Docker. For the test scripts you also need Python 3.9 or newer. Run these from this folder:
 
 ```bash
-curl -X POST localhost:8081/checkout \
-  -H 'Idempotency-Key: c-1' -H 'Content-Type: application/json' \
-  -d '{"lines":[{"sku":"A","qty":1}],"shipTo":{"x":0,"y":0},"paymentToken":"tok_success"}'
+docker compose up --build -d
 ```
 
-You can also hold first (`POST /reservations`) and then check out with `{"reservationId": "...", "paymentToken": "..."}`.
+Wait about 20 seconds, then check it's running:
 
-What checkout can answer:
+```bash
+curl localhost:8080/actuator/health
+```
 
-- **201**: order confirmed
-- **402**: payment declined or failed (stock given back)
-- **202**: payment result unknown. Check the order again in a few seconds.
-- **409**: out of stock, or the hold expired
+It should say `UP`.
 
-Other endpoints:
+This starts:
 
-- `GET /orders/{id}`: order status and history
-- `GET /orders/{id}/allocation`: why each warehouse or store was picked
-- `POST /allocations/plan`: try the shipping logic without holding anything
-- `GET /reservations/{id}` and `GET /stock/{sku}`
+- **app1** and **app2**: two copies of the app (ports 8081 and 8082)
+- **nginx**: shares requests between the two copies (port 8080)
+- **a fake payment service** (port 9000)
+- **Postgres** (port 55432; username, password and database name are all `inventory`)
 
-Payment test tokens: `tok_success`, `tok_decline`, `tok_timeout_charged`, `tok_timeout_not_charged`, `tok_timeout_late_charge`, `tok_slow_success`. Any other token gives a random result: 80% success, 15% decline, 5% timeout.
+Holds last 5 minutes. To test faster, start with a shorter hold:
 
-## Tests
+```bash
+RESERVATION_TTL_SECONDS=20 docker compose up --build -d
+```
+
+## Run all the checks
+
+```bash
+python3 harness/run_all.py --chaos
+```
+
+This takes about 8 minutes. It loads test data, runs every example from the problem statement, sends 5,000 orders at once while killing one app copy, and then checks that stock and money add up. At the end it prints PASS or FAIL for each step.
+
+## Kill one app copy (like the panel will)
+
+```bash
+docker compose kill -s SIGKILL app1
+docker compose start app1
+```
+
+If app1 dies in the middle of an order, app2 finishes that order in about 15 seconds.
+
+## Unit tests
 
 ```bash
 docker compose --profile test run --rm tests
 ```
 
-New tests cover every payment result, the payment service being down, the same request sent twice on both app copies, the app crashing at every step of checkout, 400 orders at once with stock and money checked afterwards, and the shipping logic compared with a brute-force answer on 3,000 random cases.
+There are 33 tests, and they run against a real Postgres database. They check things like:
+
+- two people buying the last item at the same moment: only one gets it
+- holds expire and the stock comes back
+- payment declined, payment timed out, payment service down
+- sending the same request twice doesn't create two orders
+- the app crashing at every step of checkout
+- the shipping logic, compared with a brute-force answer on 3,000 random cases
+
+## Using the API
+
+Every POST request needs an `Idempotency-Key` header. It's just a unique id for that request. If the same request is sent again with the same key, you get the same answer back and nothing happens twice.
+
+Hold items for 5 minutes:
+
+```bash
+curl -X POST localhost:8080/reservations \
+  -H 'Idempotency-Key: r-1' -H 'Content-Type: application/json' \
+  -d '{"lines":[{"sku":"EX-A","qty":1}],"shipTo":{"x":500,"y":500}}'
+```
+
+Pay and confirm:
+
+```bash
+curl -X POST localhost:8080/checkout \
+  -H 'Idempotency-Key: c-1' -H 'Content-Type: application/json' \
+  -d '{"reservationId":"<id you got back>","paymentToken":"tok_success"}'
+```
+
+You can also skip the first step and send `lines` and `shipTo` straight to `/checkout`.
+
+What checkout can answer:
+
+- **201**: order confirmed
+- **402**: payment declined or failed (the stock is given back)
+- **202**: payment result unknown because it timed out. Check the order again in a few seconds.
+- **409**: out of stock, or the hold expired
+
+Other endpoints:
+
+- `GET /orders/{id}`: order status, and what happened at each step
+- `GET /orders/{id}/allocation`: why each warehouse or store was picked
+- `GET /reservations/{id}`: details of a hold
+- `GET /stock/{sku}`: stock at every location
+- `POST /allocations/plan`: try the shipping logic without holding anything
+
+Payment test tokens: `tok_success`, `tok_decline`, `tok_timeout_charged`, `tok_timeout_not_charged`, `tok_timeout_late_charge`, `tok_slow_success`. Any other token gives a random result: 80% success, 15% decline, 5% timeout.
+
+## Test scripts (harness folder)
+
+- `generate_data.py`: creates 5 warehouses, 200 stores and the test products
+- `payment_mock.py`: the fake payment service
+- `scenarios.py`: every example from the problem statement
+- `load_checkout.py`: sends 5,000 orders at once, and can kill an app copy halfway
+- `replay_idempotency.py`: sends 500 old requests again and checks the answers are the same
+- `allocation_bench.py`: compares my shipping logic with the simple "nearest place for each item" approach
+- `check_invariants.py`: checks stock and money directly in the database
+- `run_all.py`: runs everything above in order
+
+## My results
+
+From my last full run, with app1 killed in the middle:
+
+- All 14 example checks passed. When app1 was killed right after payment, app2 finished the order in about 15 seconds.
+- 5,000 orders were sent in 23 seconds, and every one got a final answer.
+- Sending 500 old requests again gave the same answers and created no new orders.
+- My shipping logic split 13.3% of orders into more than one shipment. The simple approach split 95.3%.
+- After the holds expired: no stock was left on hold, and for every item at every location, sold + on hold + available = what we started with. The payment service's charges matched the confirmed orders exactly.
+
+## Known limits
+
+- If an app copy crashes during an order, the other copy waits about 15 seconds before taking that order over.
+- If the payment service is down for a long time, stock for "payment unknown" orders stays on hold. This is on purpose, because the customer may already have been charged.
+- The warehouse or store is picked when the cart is held. It isn't changed later, even if a better option frees up.
+- When one item is very popular, buyers of that item take turns on the same stock rows. It's still correct, but it limits how fast one item can sell.
+- There's no login, old idempotency keys are never cleaned up, and there's only one database.
+
+## If I had another week
+
+1. Re-check the shipping choice just before payment, in case a better option opened up.
+2. Add monitoring and alerts, for example for orders stuck on "payment unknown".
+3. Speed up very popular items by handling their buyers in groups (the Level 3 "hot item" task).
+4. Use real road distances and shipping costs.
+5. Add database backup and failover, and a test that kills the database.
+
+## Folders
+
+```
+app/        the Spring Boot app and its tests
+harness/    test scripts, fake payment service, test data
+nginx/      load balancer config
+postgres/   creates the test database
+DESIGN.md   how it's designed
+```
