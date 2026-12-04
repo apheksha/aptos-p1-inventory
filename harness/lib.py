@@ -51,13 +51,19 @@ def get_json(url, timeout=30):
 
 
 def read(path):
-    """GET from the first target that answers (a replica may be down during chaos)."""
+    """GET from the first target that gives a real answer (a replica may be down, or nginx may still
+    be starting and answer 502)."""
     last = None
-    for base in TARGETS + [APP1, APP2]:
-        try:
-            return get_json(base + path)
-        except OSError as e:
-            last = e
+    for attempt in range(10):
+        for base in TARGETS + [APP1, APP2]:
+            try:
+                status, text, _ = http("GET", base + path)
+                if status < 500:
+                    return status, (json.loads(text) if text else None)
+                last = OSError(f"GET {base}{path} answered {status}")
+            except OSError as e:
+                last = e
+        time.sleep(0.5)
     raise last
 
 
@@ -104,8 +110,9 @@ def run_cmd(cmd):
 
 
 def wait_healthy(urls, timeout=180):
+    """Waits until every URL's /actuator/health answers 200 (through nginx too, if it is in the list)."""
     deadline = time.time() + timeout
-    for url in urls:
+    for url in dict.fromkeys(urls):  # each URL once, in order
         while True:
             try:
                 status, _, _ = http("GET", url + "/actuator/health", timeout=5)

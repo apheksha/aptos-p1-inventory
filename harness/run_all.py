@@ -34,7 +34,8 @@ def main():
     ap.add_argument("--orders", type=int, default=5000)
     args = ap.parse_args()
 
-    lib.wait_healthy([lib.APP1, lib.APP2])
+    print("waiting for both replicas and the load balancer to be ready...", flush=True)
+    lib.wait_healthy([lib.APP1, lib.APP2] + lib.TARGETS)
     results = [step("seed data", "harness/generate_data.py", "--reset"),
                step("worked examples", "harness/scenarios.py", "--defer-expiry", *(["--chaos"] if args.chaos else []))]
     load = ["harness/load_checkout.py", "--orders", str(args.orders)]
@@ -42,7 +43,7 @@ def main():
         load += ["--kill-at", "0.2", "--restart-at", "0.6"]
     results.append(step(f"{args.orders} concurrent checkouts" + (" with kill -9" if args.chaos else ""), *load))
     if args.chaos:
-        lib.wait_healthy([lib.APP1, lib.APP2])
+        lib.wait_healthy([lib.APP1, lib.APP2] + lib.TARGETS)
     results.append(step("idempotent replay", "harness/replay_idempotency.py", "--count", "500"))
     results.append(step("allocation vs greedy", "harness/allocation_bench.py"))
     results.append(step("hot-SKU queue throughput", "harness/hot_sku_bench.py"))

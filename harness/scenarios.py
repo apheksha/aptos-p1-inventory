@@ -24,9 +24,20 @@ def key(prefix):
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-def post(base, path, payload, k):
-    status, text, headers = lib.http("POST", base + path, json.dumps(payload), {"Idempotency-Key": k})
-    return status, (json.loads(text) if text else {}), text
+def post(base, path, payload, k, attempts=10):
+    """POST until there is a real answer. Retrying is safe: the same Idempotency-Key is reused, so a
+    retry can never create a second hold or order. Covers nginx answering 502 while still starting."""
+    body = json.dumps(payload)
+    status, text = 0, "no answer"
+    for _ in range(attempts):
+        try:
+            status, text, _ = lib.http("POST", base + path, body, {"Idempotency-Key": k})
+            if status < 500:
+                return status, (json.loads(text) if text else {}), text
+        except OSError as e:
+            status, text = 0, repr(e)
+        time.sleep(0.5)
+    return status, {}, text
 
 
 def stock_at(sku, node):
@@ -58,6 +69,9 @@ def hold_and_expiry_start(report):
 
 
 def hold_and_expiry_finish(report, expires_at):
+    if not expires_at:
+        report.check("hold: after expiry 10 available and 0 reserved", False, "the hold was never created")
+        return
     expires = datetime.strptime(expires_at[:19], "%Y-%m-%dT%H:%M:%S").timestamp() - time.timezone
     wait = max(0, expires - time.time()) + 3
     print(f"  waiting {wait:.0f}s for the hold to expire (nobody calls an API)...", flush=True)
